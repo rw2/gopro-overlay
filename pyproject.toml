@@ -1,0 +1,21 @@
+[project]
+name = "gopro-overlay"
+version = "0.1.0"
+description = "Burn GoPro telemetry (GPS, motion, audio, temperature) into a copy of the video"
+requires-python = ">=3.10"
+dependencies = ["pillow>=10.1"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+gopro-ground = "gopro_overlay.cli:main_ground"
+gopro-aviation = "gopro_overlay.cli:main_aviation"
+gopro-dog = "gopro_overlay.cli:main_dog"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["gopro_overlay"]
