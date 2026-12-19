@@ -28,7 +28,7 @@ def gps5_payload(lat, lon, n=18, speed=2.0):
 def test_gps5_scaled_and_fix():
     tel = Telemetry(duration=3.0)
     for s in range(3):
-        parse_payload(gps5_payload(44.0 + s * 1e-4, -93.0), float(s), 1.0, tel)
+        parse_payload(gps5_payload(44.0 + s * 18e-5, -93.0), float(s), 1.0, tel)
     assert len(tel.values["GPS5"]) == 54
     lat, lon, alt, s2, s3 = tel.values["GPS5"][0]
     assert math.isclose(lat, 44.0) and math.isclose(lon, -93.0)

@@ -117,18 +117,30 @@ def find_sniffs(rows: list[dict], angle: float = 28.0, min_seconds: float = 2.0,
 
 
 def detect(tel: Telemetry, table: dict, sniff_angle: float = 28.0, sniff_seconds: float = 2.0,
-           shake_strength: float = 350.0) -> list[dict]:
+           shake_strength: float = 350.0,
+           barks: list[dict] = ()) -> list[dict]:
     shakes = find_shakes(tel, shake_strength)
     still = find_still(table["rows"], shakes)
     sniffs = find_sniffs(table["rows"], sniff_angle, sniff_seconds, exclude=still)
-    return sorted(shakes + still + sniffs, key=lambda e: e["start"])
+    # once the camera is off the dog, whatever it hears isn't known to be him
+    off = [e for e in still if e["kind"] == "overboard"]
+    barks = [b for b in barks if not any(e["start"] <= b["start"] <= e["end"] for e in off)]
+    return sorted(shakes + still + sniffs + barks, key=lambda e: e["start"])
 
 
 def describe(events: list[dict]) -> str:
     def ts(t):
         return f"{int(t // 60)}:{t % 60:04.1f}"
     lines = []
-    for e in events:
-        extra = f"  {e['hz']:.1f} Hz, peak {e['peak']:.0f}°/s" if e["kind"] == "shake" else ""
+    grouped: list[dict] = []
+    for e in events:  # show a string of barks as one line
+        prev = grouped[-1] if grouped else None
+        if e["kind"] == "bark" and prev and prev["kind"] == "bark" and e["start"] - prev["end"] < 1.0:
+            prev["end"], prev["n"] = e["end"], prev["n"] + 1
+        else:
+            grouped.append({**e, "n": 1})
+    for e in grouped:
+        extra = f"  {e['hz']:.1f} Hz, peak {e['peak']:.0f}°/s" if e["kind"] == "shake" else \
+                f"  x{e['n']}, {e['pitch']} Hz" if e["kind"] == "bark" else ""
         lines.append(f"  {ts(e['start']):>7}–{ts(e['end']):<7} {e['kind']:<9} {e['end'] - e['start']:5.1f} s{extra}")
     return "\n".join(lines) or "  nothing detected"

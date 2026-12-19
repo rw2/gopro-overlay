@@ -153,7 +153,7 @@ class GroundRenderer:
         d.text((tx, y0 + 82), f"Speed · max {u.speed(r['max_speed']):.1f}",
                font=self.f_lab, fill=GREY)
         hd = r.get("heading")
-        vals = [f"{u.alt(r['alt']):.0f} {u.alt_u}",
+        vals = [f"{u.alt(r['alt']):.0f} {u.alt_u}" if r.get("alt") is not None else "–",
                 f"{compass(hd)} {hd:.0f}°" if hd is not None else "–",
                 f"{u.dist(r['dist']):.2f} {u.dist_u}"]
         for i, v in enumerate(vals):

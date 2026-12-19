@@ -96,7 +96,7 @@ class AviationRenderer:
         gps = self.has_gps and "speed" in r
         vals = {
             "GS": (f"{r['speed'] * KT:.0f}", f"max {r['max_speed'] * KT:.0f}") if gps else None,
-            "ALT": (f"{r['alt'] * FT + self.alt_off:,.0f}", "") if gps else None,
+            "ALT": (f"{r['alt'] * FT + self.alt_off:,.0f}", "") if gps and r.get("alt") is not None else None,
             "VS": ((f"{_round_vs(r['vs'] * FPM):+,d}".replace("+0", "0"), "")
                    if gps and r.get("vs") is not None else None),
             "TRK": ((f"{r['heading']:03.0f}", compass(r["heading"]))

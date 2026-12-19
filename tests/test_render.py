@@ -87,3 +87,9 @@ def test_aviation_extreme_pitch_does_not_crash():
         for row in table["rows"]:
             row["pitch"] = p
         AviationRenderer(table, 1920, 1080).frame(10)
+
+
+def test_level_at_with_an_upside_down_camera():
+    rows = [{"t": i / 10, "pitch": 0.0, "roll": 179.0 if i % 2 else -179.0} for i in range(100)]
+    level_attitude({"rows": rows}, at=5.0)
+    assert max(abs(r["roll"]) for r in rows) < 2

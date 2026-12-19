@@ -8,10 +8,16 @@ Burns GoPro telemetry into a copy of the video. One codebase, three commands:
 - **`gopro-aviation`**: for flying. Camera attitude indicator, big GS (kt),
   ALT (ft, GPS), VS (fpm), TRK and G readouts, and the route. No graphs.
 - **`gopro-dog`**: for a camera hanging from a dog's collar. What he's up to
-  (sniffing, shaking, zoomies...), counts of shakes and sniffs, dog time, and,
+  (sniffing, shaking, zoomies...), counts of barks, shakes and sniffs, dog time, and,
   when there's GPS, a speed dial and a paw-print trail. Works without GPS.
 
-The original file is never modified.
+The original is never modified: the commands refuse to write to a file they were
+given, and a render only gets its final name once it's complete.
+
+**Outputs say where they were filmed.** The camera's telemetry track, with the exact
+GPS route, is copied into each output so it can be used again. Before sharing a video,
+render it with `--no-telemetry-track` to leave that out. (The route, and on the ground
+layout the coordinates, are still visible in the picture.)
 
 ## Setup
 
@@ -28,8 +34,15 @@ Needs `ffmpeg` and `ffprobe` on PATH.
 
 Shared options: `--out-dir`, `-o`, `--suffix`, `--codec hevc`, `--encoder x264`,
 `--bitrate 40M`, `--crf`, `--rate` (overlay updates/s, default 10),
-`--max-dop 5` (drop GPS samples less precise than this), `--dump-json`,
+`--max-dop` (drop GPS samples with a higher reported DOP; no limit by default), `--dump-json`,
 `--no-telemetry-track`, `--overwrite`, `--num-font`, `--label-font`.
+
+Long recordings come as several files. To have counts, distance, route and graphs carry
+on from one to the next, give them in order with `--join`:
+
+    .venv/bin/gopro-dog GOPR0405-01.MP4 GOPR0405-02.MP4 --join   # still writes two files
+
+If one clip fails, the rest are still done, and the exit status is 1.
 
 ### GPS check
 
@@ -64,7 +77,9 @@ not an aircraft instrument. It should hold through brief turns, but in a
 sustained coordinated turn the accelerometer keeps reporting "down = cabin
 floor", so it may drift toward reading less bank than flown. It assumes the
 camera faces forward. The direction of roll hasn't been verified on flight
-footage. To check: fly a steady 360° turn and compare the indicator with the
+footage, but one clip suggests it's backwards for a forward-facing camera: with the
+camera facing aft, which mirrors roll, a left bank showed as left. If so, forward-facing
+clips need `--invert-roll`. An upside-down mount needs `--level-at`. To check: fly a steady 360° turn and compare the indicator with the
 real horizon in the video.
 
 Altitude is GPS altitude, not pressure altitude, and may be height above the
@@ -83,15 +98,37 @@ against the video. The rules are in `dogevents.py`:
 - **Shake**: back-and-forth twisting of at least 4 Hz, stronger about the lens
   axis than about the other two. Running swings the camera as hard, but slower
   and mostly about the other axes.
+- **Bark** (`barks.py`, from the sound): a loud burst pitched 300-600 Hz,
+  with little energy under 200 Hz or over 1500 Hz. Strings of barks are split
+  where the level dips 6 dB. Tuned on one dog, from 24 sounds checked by ear; the
+  one it still gets wrong is a person talking near the camera. It can't tell him
+  from another dog up close.
 - **Overboard**: no movement for 10 s or more, with a shake or jolt in the 10 s
   before. Sniffs and GPS are ignored from then on. Without a jolt it shows as
   "holding still"; a chapter that begins after the camera fell off does too.
 
+GPS claims up to 4 mph while he stands still, so when the accelerometer and gyro are
+quiet for a second or more, speed is 0 and the position is held.
+
+A count shows as "–" if the camera has no sensor or sound for it. The sniff and shake
+rules assume the HERO9's sensor axes.
+
 Tuned on two HERO9 clips of one dog, lens facing forward, with the same clips
 used to check it: sniffs agreed with 51 of 56 hand-labelled frames, and both
 known shakes were found with no false ones seen. Another dog, mount or camera may need other
-thresholds. Walk/trot/zoomies come from GPS speed (2, 5 and 12 mph). That part
-and the trail have only been tested with synthetic GPS. Barks aren't detected.
+thresholds. Walk/trot/zoomies come from GPS speed (2, 5 and 12 mph).
+
+## What counts as good GPS
+
+- **DOP isn't used** unless you give `--max-dop`. The HERO9 reports a DOP of 7 to 16
+  with a steady 3D fix and a good track; a limit of 5 threw away 80% of a real walk
+  and 30 s of a real cruise.
+- **Jumps are.** Where the position moves much faster than the reported speed, the track
+  is cut, and pieces under 5 s are dropped. This removes the wandering before GPS settles.
+- **Distance is added up from GPS speed**, not from the positions, whose wobble made a
+  real walk come out 60% too long.
+- **Altitude and vertical speed need a 3D fix**, and show "–" without one. With a 2D fix
+  on a real flight the altitude was 400 ft off and gave vertical speeds near 10,000 fpm.
 
 ## How it works
 
@@ -105,10 +142,11 @@ and the trail have only been tested with synthetic GPS. Barks aren't detected.
    over `--max-dop` are dropped. Distance only accumulates while moving
    (>0.3 m/s) so a parked camera doesn't drift. Heading comes from positions
    ~1 s apart while moving faster than 0.5 m/s.
-3. `ground.py`, `aviation.py` and `dog.py` draw RGBA frames with Pillow (shared pieces in
+3. `layouts.py` lists the layouts: their options, analysis and renderer.
+   `ground.py`, `aviation.py` and `dog.py` draw RGBA frames with Pillow (shared pieces in
    `draw.py`) on a 1920-wide canvas whose height matches the video's aspect
    ratio; everything is bottom-anchored.
-4. `cli.py` pipes the frames to ffmpeg, which scales and composites them over
+4. `encode.py` pipes the frames to ffmpeg, which scales and composites them over
    the (auto-rotated) video, copies the audio and the GPMF track, and encodes
    with VideoToolbox (macOS) or libx264.
 
@@ -131,12 +169,16 @@ route panel.
 - The timecode track and the file's creation time can disagree by tens of
   seconds on a HERO9.
 - Long recordings are split into chapters (GX01xxxx, GX02xxxx...). Each file
-  is processed on its own; graphs and distance restart per chapter.
-- GPS parsing is covered by synthetic tests (GPS5 and GPS9) but hasn't yet
-  been run on a real clip with GPS.
+  is processed on its own unless you use `--join`.
+- GPS5 parsing has been run on real HERO9 clips (a walk and a flight); GPS9
+  (HERO11 and later) only on synthetic data.
 - The route is drawn on a plain panel. A street map underneath would need a
   map tile service.
 
 ## Tests
 
     .venv/bin/pytest -q
+
+`test_real_clips.py` checks the detectors and GPS rules against hand-labelled pieces
+of real recordings; add to it when a new clip shows a mistake. `test_render_files.py`
+runs the commands with real ffmpeg.

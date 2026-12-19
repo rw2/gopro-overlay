@@ -19,10 +19,11 @@ BLUE = (92, 160, 255, 255)
 DIM_BLUE = (48, 82, 134, 255)
 TOP = 44
 SS = 2  # draw at twice the size, then shrink, for smooth curves
-LEFT_W, RIGHT_W, BOX_W, BOX_H = 430, 496, 460, 320
+LEFT_W, RIGHT_W, BOX_W, BOX_H = 430, 606, 460, 320
 MPH = 2.236936
 ZONES = [("sniff", 0, 2), ("walk", 2, 5), ("trot", 5, 12), ("zoom", 12, 25)]  # mph
 SHAKE_BANNER = 3.0   # s a shake stays on screen
+BARK_BANNER = 1.5    # s
 SERIOUS_SNIFF = 5.0  # s before a sniff gets a banner
 _ROUND = "/System/Library/Fonts/Supplemental/Arial Rounded Bold.ttf"
 
@@ -49,9 +50,13 @@ class DogRenderer:
         self.f = {n: font("num", n * SS, num) for n in (24, 26, 34, 36, 46, 66)}
         self.f_lab = font("label", 20 * SS, label_font)
 
+        # a sensor the camera doesn't have must not read as "he never did it"
+        self.knows = {"barks": table.get("has_sound", True), "shakes": table.get("has_gyro", True),
+                      "sniffs": table.get("has_tilt", True)}
         ev = table.get("events", [])
         self.sniffs = [e for e in ev if e["kind"] == "sniff"]
         self.shakes = [e for e in ev if e["kind"] == "shake"]
+        self.barks = [e for e in ev if e["kind"] == "bark"]
         self.still = [e for e in ev if e["kind"] in ("still", "overboard")]
         # once the camera is off the dog, its GPS says nothing about him
         off = [(e["start"], e["end"]) for e in ev if e["kind"] == "overboard"]
@@ -116,6 +121,7 @@ class DogRenderer:
         worn = t - sum(max(0.0, min(t, e["end"]) - e["start"]) for e in self.still if e["kind"] == "overboard"
                        and e["start"] < t)
         nose = sum(min(t, e["end"]) - e["start"] for e in self.sniffs if e["start"] < t)
+        barks = [e for e in self.barks if e["start"] <= t]
         r = self._row(t)
         banner = None
         if off:
@@ -126,6 +132,8 @@ class DogRenderer:
             mode = "HOLDING STILL"
         elif sniff:
             mode = "SNIFFING"
+        elif r.get("standing"):
+            mode = "HOLDING STILL"
         elif "speed" in r:
             mode = ("MOSEYING", "WALKING", "TROTTING", "ZOOMIES")[_zone(r["speed"] * MPH)]
         else:
@@ -134,9 +142,11 @@ class DogRenderer:
             banner = ("CAMERA OVERBOARD", f"fell off at {_clock(off['start'])}")
         elif shake:
             banner = ("SHAKE IT OFF", f"{shake['hz']:.0f} shakes a second, peak {shake['peak']:,.0f}°/s")
+        elif barks and t <= barks[-1]["end"] + BARK_BANNER:
+            banner = ("WOOF!", f"bark number {len(barks)}")
         elif sniff and t - sniff["start"] >= SERIOUS_SNIFF:
             banner = ("SERIOUS SNIFF", f"nose down for {t - sniff['start']:.0f} s")
-        return {"mode": mode, "banner": banner, "worn": worn,
+        return {"mode": mode, "banner": banner, "worn": worn, "barks": len(barks),
                 "shakes": sum(e["start"] <= t for e in self.shakes),
                 "sniffs": sum(e["start"] <= t for e in self.sniffs),
                 "nose_pct": 100 * nose / worn if worn > 0 else 0.0}
@@ -148,7 +158,7 @@ class DogRenderer:
         s = self.status(r["t"])
         gps = r if self.on_dog[f] and "speed" in r else None
         # most frames look the same as the one before; don't draw those again
-        key = (s["mode"], s["banner"], int(s["worn"]), s["shakes"], s["sniffs"], round(s["nose_pct"]),
+        key = (s["mode"], s["banner"], int(s["worn"]), s["barks"], s["shakes"], s["sniffs"], round(s["nose_pct"]),
                gps and (round(gps["speed"], 2), gps["gps_i"]))
         if key != self._cache[0]:
             self._cache = (key, self._draw(s, gps))
@@ -170,10 +180,12 @@ class DogRenderer:
             self._text(d, x + 24, TOP + 196, s["banner"][1], self.f_lab, GREY)
         x = W - MARGIN_X - RIGHT_W
         self._panel(d, x, TOP, RIGHT_W, 120)
-        for i, (v, lab, c) in enumerate(((s["shakes"], "shakes", WHITE), (s["sniffs"], "sniffs", WHITE),
-                                         (f"{s['nose_pct']:.0f}%", "nose down", WHITE),
+        for i, (v, lab, c) in enumerate(((s["barks"] if self.knows["barks"] else "–", "barks", WHITE),
+                                         (s["shakes"] if self.knows["shakes"] else "–", "shakes", WHITE),
+                                         (s["sniffs"] if self.knows["sniffs"] else "–", "sniffs", WHITE),
+                                         (f"{s['nose_pct']:.0f}%" if self.knows["sniffs"] else "–", "nose down", WHITE),
                                          ("100%", "good boy", YELLOW))):
-            cx = x + 62 + i * 122
+            cx = x + 64 + i * 119
             self._text(d, cx, TOP + 20, str(v), self.f[36], c, "ma")
             self._text(d, cx, TOP + 78, lab, self.f_lab, GREY, "ma")
         if self.has_gps:

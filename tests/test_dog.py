@@ -1,12 +1,14 @@
 import math
 
+import numpy as np
 import pytest
 
-from gopro_overlay import cli
+from gopro_overlay import cli, layouts
+from gopro_overlay.barks import FS, find_barks
 from gopro_overlay.dog import DogRenderer
-from gopro_overlay.dogevents import detect
+from gopro_overlay.dogevents import describe, detect
 from gopro_overlay.gpmf import Telemetry
-from gopro_overlay.telemetry import build_table
+from gopro_overlay.telemetry import build_table, drop_jumps, gps_points
 
 
 def walk(dur=60.0, sniff=(), shake=(), gallop=(), still=(), gps=None):
@@ -97,16 +99,103 @@ def test_no_motion_data():
     DogRenderer(table, 1920, 1080).frame(10)
 
 
-def test_cli_renders_without_gps(monkeypatch, tmp_path):
+def test_only_the_dog_renders_without_gps(monkeypatch, tmp_path):
     tel, _ = walk(sniff=[(10, 18)])
     clip = tmp_path / "a.mp4"
     clip.write_bytes(b"")
     done = []
     monkeypatch.setattr(cli, "read_telemetry", lambda p: tel)
-    monkeypatch.setattr(cli, "_probe_video", lambda p: {"w": 1920, "h": 1080, "bitrate": 0})
-    monkeypatch.setattr(cli, "_encode", lambda path, rend, vid, out, args: done.append(out.name))
+    monkeypatch.setattr(layouts, "read_audio", lambda p: np.zeros(0))
+    monkeypatch.setattr(cli, "probe_video", lambda p: {"w": 1920, "h": 1080, "bitrate": 0, "duration": 60.0})
+    monkeypatch.setattr(cli, "render", lambda path, rend, vid, out, *_: done.append(out.name))
     cli.main_dog([str(clip)])
     assert done == ["a_dog.mp4"]
     with pytest.raises(SystemExit):
         cli.main_ground([str(clip)])
     assert len(done) == 1
+
+
+def test_missing_sensors_are_not_shown_as_zero():
+    tel, _ = walk()
+    tel.times.pop("GRAV"), tel.values.pop("GRAV")
+    table = build_table(tel)
+    table["events"], table["has_sound"] = detect(tel, table), False
+    assert DogRenderer(table, 1920, 1080).knows == {"barks": False, "shakes": True, "sniffs": False}
+
+
+def test_gps_ignores_dop_and_drops_startup_jump():
+    tel = Telemetry(duration=60.0)
+    for i in range(60):
+        tel.add("GPSF", float(i), (3,))
+        tel.add("GPSP", float(i), (900,))  # DOP 9
+    for i in range(60 * 18):
+        t = i / 18
+        wobble = 4e-6 * (-1) ** i  # about half a metre
+        far = 0.004 if t < 4 else 0.0  # 400 m off until it settles
+        tel.add("GPS5", t, (44 + far + wobble + t * 1.8e-5, -93, 260, 2.0, 2.0))
+    assert not build_table(tel, max_dop=5)["has_gps"]
+    pts = drop_jumps(gps_points(tel, math.inf))
+    assert pts[0].t == pytest.approx(4, abs=0.1) and pts[-1].t > 59
+    last = build_table(tel, max_dop=math.inf, collar=True)["rows"][-1]
+    assert last["dist"] == pytest.approx(112, abs=2)  # 2 m/s for 56 s
+
+
+def sound(*events, dur=12.0):
+    """Quiet noise with (start, length, [(hz, amplitude), ...]) tones on top."""
+    rng = np.random.default_rng(1)
+    x = rng.normal(0, 0.0005, int(dur * FS))
+    for start, length, tones in events:
+        t = np.arange(int(length * FS)) / FS
+        i = int(start * FS)
+        x[i:i + len(t)] += np.hanning(len(t)) * sum(a * np.sin(2 * np.pi * hz * t) for hz, a in tones)
+    return x
+
+
+BARK = [(450, .4), (900, .2)]
+
+
+def test_barks_found_and_other_sounds_ignored():
+    x = sound((2, .4, BARK), (5, .4, [(90, .4), (450, .1)]),  # footstep thump
+              (7, .4, [(450, .2), (2500, .2)]),                # too much treble
+              (9, .4, [(900, .4)]))                            # too high
+    (b,) = find_barks(x)
+    assert b["start"] == pytest.approx(2, abs=.1) and b["pitch"] == pytest.approx(450, abs=15)
+    assert find_barks(np.zeros(0)) == [] and find_barks(np.zeros(FS * 3)) == []
+
+
+def test_barks_counted_until_the_camera_comes_off():
+    tel, table = walk(shake=[(20, 21)], still=[(22, 60)])
+    barks = [{"kind": "bark", "start": s, "end": s + .4, "pitch": 450} for s in (5.0, 8.0, 40.0)]
+    table["events"] = detect(tel, table, barks=barks)
+    assert len(kinds(table, "bark")) == 2
+    r = DogRenderer(table, 1920, 1080)
+    assert r.status(4)["barks"] == 0 and r.status(5.5)["banner"] == ("WOOF!", "bark number 1")
+    assert r.status(7)["banner"] is None and r.status(50)["barks"] == 2
+
+
+def test_speed_and_position_held_while_standing():
+    tel = Telemetry(duration=40.0)
+    for i in range(40 * 200):
+        t = i / 200
+        k = 0.02 if 10 <= t < 30 else 1.0
+        tel.add("ACCL", t, (9.8 + 4 * k * math.sin(12 * t), 0.0, 0.0))
+        tel.add("GYRO", t, (2 * k * math.sin(6 * t), 0.0, 0.0))
+    for i in range(40 * 18):
+        t = i / 18
+        tel.add("GPS5", t, (44 + 1e-5 * t, -93, 260, 1.0, 1.0))  # wanders on regardless
+    table = build_table(tel, max_dop=math.inf, collar=True)
+    rows = table["rows"]
+    assert all(r["speed"] == 0 and r["standing"] for r in rows[112:288])
+    assert len({r["lat"] for r in rows[112:288]}) == 1 and rows[112]["dist"] == rows[288]["dist"]
+    assert rows[50]["speed"] == 1.0 and rows[350]["speed"] == 1.0 and not rows[350]["standing"]
+    table["events"] = []
+    r = DogRenderer(table, 1920, 1080)
+    assert r.status(20)["mode"] == "HOLDING STILL" and r.status(35)["mode"] == "WALKING"
+
+
+def test_string_of_barks_counted_one_by_one():
+    x = sound(*[(2 + .3 * k, .28, BARK) for k in range(5)])
+    b = find_barks(x)
+    assert len(b) == 5 and all(p["end"] <= q["start"] + .011 for p, q in zip(b, b[1:]))
+    assert "x5" in describe(b)
+    assert len(find_barks(sound(*[(2 + .3 * k, .28, [(190, .4), (380, .2)]) for k in range(5)]))) == 0  # talking

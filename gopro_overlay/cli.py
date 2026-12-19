@@ -1,43 +1,22 @@
 """gopro-ground / gopro-aviation / gopro-dog: burn GoPro telemetry into a copy of the video.
 
-The commands share reading, resampling and encoding; they differ in layout.
+The commands share reading, resampling and encoding; layouts.py holds what differs.
 """
 from __future__ import annotations
 
 import argparse
-import io
 import json
+import math
+import signal
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image
-
-from .gpmf import find_gpmd_stream, read_telemetry
-from .aviation import ATTITUDE_WARNING, AviationRenderer
-from .dog import DogRenderer
-from .dogevents import describe, detect
-from .ground import GroundRenderer
-from .telemetry import build_table, gps_coverage, level_attitude
-
-
-def _probe_video(path: str) -> dict:
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
-                          "-of", "json", path], check=True, capture_output=True).stdout
-    s = json.loads(out)["streams"][0]
-    w, h = int(s["width"]), int(s["height"])
-    rot = 0
-    for sd in s.get("side_data_list", []) or []:
-        if "rotation" in sd:
-            rot = int(sd["rotation"])
-    if abs(rot) % 180 == 90:
-        w, h = h, w
-    return {"w": w, "h": h, "bitrate": int(s.get("bit_rate") or 0)}
-
-
-def _has_encoder(name: str) -> bool:
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
-    return f" {name} " in out
+from .encode import ClipError, probe_video, render, still
+from .gpmf import join, read_telemetry
+from .layouts import LAYOUTS, Layout
+from .telemetry import build_table, gps_coverage
 
 
 def _mmss(t: float) -> str:
@@ -59,200 +38,173 @@ def _gps_status(tel, table) -> tuple[str, bool]:
     return msg, True
 
 
-def _info(path: str, tel, table) -> None:
-    print(f"{path}")
+def _info(name: str, tel, table) -> None:
+    print(name)
     print(f"  device: {tel.device or 'unknown'}   duration: {tel.duration:.2f} s")
     keys = sorted(tel.times)
     print("  telemetry streams: " + (", ".join(f"{k}({len(tel.times[k])})" for k in keys) or "none"))
     print(f"  GPS: {_gps_status(tel, table)[0]}")
 
 
-def _overlay_still(path: str, sec: float, rend, vid: dict, out: Path) -> None:
-    png = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(sec), "-i", path, "-frames:v", "1",
-                          "-f", "image2pipe", "-vcodec", "png", "-"],
-                         check=True, capture_output=True).stdout
-    frame = Image.open(io.BytesIO(png)).convert("RGBA")
-    ov = rend.frame(int(round(sec * rend.rate))).resize(frame.size, Image.LANCZOS)
-    Image.alpha_composite(frame, ov).convert("RGB").save(out)
-    print(f"wrote {out}")
+def _number(least: float, inclusive: bool):
+    def parse(text: str) -> float:
+        v = float(text)
+        if not math.isfinite(v) or v < least or (v == least and not inclusive):
+            raise argparse.ArgumentTypeError(f"must be {'at least' if inclusive else 'more than'} {least:g}")
+        return v
+    parse.__name__ = "number"
+    return parse
 
 
-def _encode(path: str, rend, vid: dict, out: Path, args) -> None:
-    enc = args.encoder
-    if enc == "auto":
-        enc = "videotoolbox" if _has_encoder("h264_videotoolbox") else "x264"
-    if enc == "videotoolbox":
-        codec = "hevc_videotoolbox" if args.codec == "hevc" else "h264_videotoolbox"
-        br = args.bitrate or (f"{max(8, round(vid['bitrate'] / 1e6 * 0.95))}M" if vid["bitrate"] else "40M")
-        vargs = ["-c:v", codec, "-b:v", br]
-        if args.codec == "hevc":
-            vargs += ["-tag:v", "hvc1"]
-    else:
-        codec = "libx265" if args.codec == "hevc" else "libx264"
-        vargs = ["-c:v", codec, "-crf", str(args.crf), "-preset", "medium"]
-        if args.codec == "hevc":
-            vargs += ["-tag:v", "hvc1"]
-    n = len(rend.rows)
-    cmd = ["ffmpeg", "-v", "error", "-stats", "-y" if args.overwrite else "-n",
-           "-i", path,
-           "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{1920}x{rend.H}",
-           "-framerate", str(rend.rate), "-i", "pipe:0",
-           "-filter_complex",
-           f"[1:v]scale={vid['w']}:{vid['h']}[ov];[0:v][ov]overlay=0:0:eof_action=repeat:shortest=1:format=auto[v]",
-           "-map", "[v]", "-map", "0:a?"]
-    if not args.no_telemetry_track:
-        idx = find_gpmd_stream(path)
-        if idx is not None:
-            cmd += ["-map", f"0:{idx}", "-c:d", "copy", "-tag:d", "gpmd"]
-    cmd += vargs + ["-c:a", "copy", "-movflags", "+faststart", str(out)]
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    try:
-        for f in range(n):
-            p.stdin.write(rend.frame(f).tobytes())
-            if f % int(30 * rend.rate) == 0:
-                print(f"\noverlay {f / rend.rate:.0f}/{(n - 1) / rend.rate:.0f} s", file=sys.stderr)
-        p.stdin.close()
-    except BrokenPipeError:
-        pass
-    if p.wait() != 0:
-        sys.exit(f"ffmpeg failed for {path} (exit {p.returncode})")
-    print(f"\nwrote {out}")
-
-
-LAYOUTS = {
-    "ground": "GoPro telemetry overlay for ground footage: GPS panel and whole-clip graphs.",
-    "aviation": "GoPro telemetry overlay for flying: camera attitude, GS/ALT/VS/TRK/G and route.",
-    "dog": "GoPro telemetry overlay for a camera on a dog's collar: sniffs, shakes, speed and trail.",
-}
-
-
-def _parser(layout: str) -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog=f"gopro-{layout}", description=LAYOUTS[layout])
+def _parser(layout: Layout) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog=f"gopro-{layout.name}", description=layout.description)
     ap.add_argument("inputs", nargs="+", help="GoPro MP4 files")
     ap.add_argument("-o", "--output", help="output file (single input only)")
     ap.add_argument("--out-dir", help="folder for outputs (default: next to each input)")
-    ap.add_argument("--suffix", default=f"_{layout}", help=f"added to output names (default: _{layout})")
+    ap.add_argument("--suffix", default=f"_{layout.name}",
+                    help=f"added to output names (default: _{layout.name})")
+    ap.add_argument("--join", action="store_true",
+                    help="the inputs are consecutive chapters of one recording, in order: counts, distance, "
+                         "route and graphs carry on from one to the next (still one output per input)")
     ap.add_argument("--info", action="store_true", help="print what telemetry the clip has, then stop")
-    ap.add_argument("--preview", type=float, metavar="SEC",
+    ap.add_argument("--preview", type=_number(0, True), metavar="SEC",
                     help="write one PNG with the overlay at SEC seconds instead of a video")
-    ap.add_argument("--dump-json", metavar="PATH", help="also write the resampled telemetry table")
-    ap.add_argument("--rate", type=float, default=10.0, help="overlay updates per second (default 10)")
-    ap.add_argument("--max-dop", type=float, default=5.0, help="drop GPS samples less precise than this")
+    ap.add_argument("--dump-json", metavar="PATH",
+                    help="also write the resampled telemetry table (single input, or --join)")
+    ap.add_argument("--rate", type=_number(0, False), default=10.0,
+                    help="overlay updates per second (default 10)")
+    ap.add_argument("--max-dop", type=float, default=math.inf,
+                    help="drop GPS samples whose reported DOP is higher than this (default: no limit, "
+                         "because the HERO9 reports a high DOP for good fixes)")
     ap.add_argument("--codec", choices=["h264", "hevc"], default="h264")
     ap.add_argument("--encoder", choices=["auto", "videotoolbox", "x264"], default="auto")
     ap.add_argument("--bitrate", help="videotoolbox bitrate, e.g. 40M (default: ~source)")
     ap.add_argument("--crf", type=int, default=18, help="x264/x265 quality (default 18)")
     ap.add_argument("--no-telemetry-track", action="store_true",
-                    help="don't copy the original GPMF track into the output")
-    ap.add_argument("--overwrite", action="store_true")
-    if layout != "dog":  # the dog layout works without GPS
+                    help="leave the camera's telemetry, including exactly where it was filmed, "
+                         "out of the output file (it's kept by default)")
+    ap.add_argument("--overwrite", action="store_true", help="replace existing outputs (never an input)")
+    if layout.needs_gps:
         ap.add_argument("--allow-no-gps", action="store_true",
                         help="render clips that have no usable GPS (by default they fail)")
     ap.add_argument("--num-font")
     ap.add_argument("--label-font")
-    if layout == "ground":
-        ap.add_argument("--metric", action="store_true", help="km/h, m, km, °C (default mph, ft, mi, °F)")
-        ap.add_argument("--graph-label", choices=["range", "value"], default="range",
-                        help="text beside each graph: whole-clip range or current value")
-    elif layout == "dog":
-        ap.add_argument("--metric", action="store_true", help="km/h and km (default mph and mi)")
-        ap.add_argument("--sniff-angle", type=float, default=28.0, metavar="DEG",
-                        help="camera tilted down at least this far counts as sniffing (default 28)")
-        ap.add_argument("--sniff-seconds", type=float, default=2.0, metavar="SEC",
-                        help="ignore sniffs shorter than this (default 2)")
-        ap.add_argument("--shake-strength", type=float, default=350.0, metavar="DEG/S",
-                        help="twisting at least this strong (rms) counts as a shake (default 350)")
-    else:
-        ap.add_argument("--level-at", type=float, metavar="SEC",
-                        help="treat the camera's attitude around SEC seconds as level (zeroes the mount)")
-        ap.add_argument("--pitch-offset", type=float, default=0.0, metavar="DEG",
-                        help="subtract this from pitch (+ = camera tilted down)")
-        ap.add_argument("--roll-offset", type=float, default=0.0, metavar="DEG",
-                        help="subtract this from roll")
-        ap.add_argument("--invert-roll", action="store_true", help="flip the bank direction")
-        ap.add_argument("--alt-offset", type=float, default=0.0, metavar="FT",
-                        help="add to GPS altitude, e.g. the geoid separation to get MSL")
+    layout.add_arguments(ap)
     return ap
 
 
-def _renderer(layout: str, table: dict, vid: dict, args):
-    common = dict(num_font=args.num_font, label_font=args.label_font)
-    if layout == "ground":
-        return GroundRenderer(table, vid["w"], vid["h"], imperial=not args.metric,
-                              graph_label=args.graph_label, **common)
-    if layout == "dog":
-        return DogRenderer(table, vid["w"], vid["h"], imperial=not args.metric, **common)
-    if args.level_at is not None or args.pitch_offset or args.roll_offset:
-        dp, dr = level_attitude(table, args.level_at, args.pitch_offset, args.roll_offset)
-        print(f"attitude zeroed: removed pitch {dp:+.1f}°, roll {dr:+.1f}°", file=sys.stderr)
-        if abs(dp) > 45 or abs(dr) > 45:
-            print("  that's a large correction: was the camera really level and facing forward "
-                  "at that moment? (near straight up or down, roll can't be measured)", file=sys.stderr)
-    return AviationRenderer(table, vid["w"], vid["h"], invert_roll=args.invert_roll,
-                            alt_offset_ft=args.alt_offset, **common)
+def _output(path: str, args) -> Path:
+    if args.output:
+        return Path(args.output)
+    src = Path(path)
+    folder = Path(args.out_dir) if args.out_dir else src.parent
+    if args.preview is not None:
+        return folder / f"{src.stem}{args.suffix}_{args.preview:g}s.png"
+    return folder / f"{src.stem}{args.suffix}.mp4"
 
 
-def run(layout: str, argv=None) -> None:
-    ap = _parser(layout)
-    args = ap.parse_args(argv)
-    if args.output and len(args.inputs) > 1:
-        ap.error("-o works with one input; use --out-dir for several")
-    if layout == "aviation" and not args.info:
-        print(ATTITUDE_WARNING + "\n", file=sys.stderr)
+def _same_file(a: Path, b: Path) -> bool:
+    """Also true for clip.mp4 and clip.MP4 on a disk that ignores case."""
+    try:
+        return a.samefile(b)
+    except OSError:
+        return a.resolve() == b.resolve()
+
+
+def _why(e: Exception) -> str:
+    if isinstance(e, subprocess.CalledProcessError):
+        said = (e.stderr or b"").decode(errors="replace").strip().splitlines()
+        return f"{e.cmd[0]} failed" + (f": {said[-1]}" if said else "")
+    return str(e) or type(e).__name__
+
+
+CLIP_PROBLEMS = (ClipError, subprocess.CalledProcessError, OSError, ValueError, struct.error)
+
+
+def _process(layout: Layout, paths: list[str], args) -> list[str]:
+    """Handle one clip, or with --join all of them as one. Returns the clips that failed."""
+    for path in paths:
+        if not Path(path).is_file():
+            raise ClipError(f"{path}: no such file" if len(paths) > 1 else "no such file")
+    tels = [read_telemetry(p) for p in paths]
+    tel, starts = join(tels)
+    table = build_table(tel, rate=args.rate, max_dop=args.max_dop, collar=layout.collar)
+    if not tel.times and not args.info:
+        raise ClipError("no GoPro telemetry track")
+    if layout.analyse:
+        layout.analyse(tel, table, list(zip(paths, starts)), args)
+    if args.dump_json:
+        Path(args.dump_json).write_text(json.dumps(table))
+    name = " + ".join(paths)
+    if args.info:
+        _info(name, tel, table)
+        if layout.report:
+            print(layout.report(table))
+        return []
+
+    status, gps_ok = _gps_status(tel, table)
+    if gps_ok or not layout.needs_gps:
+        print(f"{name}: {status}", file=sys.stderr)
+    elif args.allow_no_gps:
+        print(f"{name}: WARNING: {status}; rendering anyway (--allow-no-gps)", file=sys.stderr)
+    else:
+        raise ClipError(f"{status}. Not rendering; use --allow-no-gps to render it anyway.")
+    if layout.report:
+        print(layout.report(table), file=sys.stderr)
 
     failed = []
-    for path in args.inputs:
-        if not Path(path).is_file():
-            print(f"{path}: no such file", file=sys.stderr)
+    for path, start, one in zip(paths, starts, tels):
+        out = _output(path, args)
+        try:
+            if args.preview is None and out.exists() and not args.overwrite:
+                print(f"{out} already exists, skipped; use --overwrite to replace it", file=sys.stderr)
+                continue
+            vid = probe_video(path)
+            if vid["w"] < vid["h"]:
+                print(f"{path}: portrait video; the layout is designed for landscape", file=sys.stderr)
+            rend = layout.make(table, vid, args)
+            first = round(start * args.rate)
+            if args.preview is not None:
+                still(path, args.preview, rend, vid, out, first)
+            else:
+                render(path, rend, vid, out, args, first, math.ceil(one.duration * args.rate) + 1)
+        except CLIP_PROBLEMS as e:
+            print(f"{path}: ERROR: {_why(e)}", file=sys.stderr)
             failed.append(path)
-            continue
-        tel = read_telemetry(path)
-        table = build_table(tel, rate=args.rate, max_dop=args.max_dop)
-        if layout == "dog":
-            table["events"] = detect(tel, table, args.sniff_angle, args.sniff_seconds, args.shake_strength)
-        if args.info:
-            _info(path, tel, table)
-            if layout == "dog":
-                print("  detected:\n" + describe(table["events"]))
-            continue
-        if not tel.times:
-            print(f"{path}: no GoPro telemetry track", file=sys.stderr)
-            failed.append(path)
-            continue
-        status, gps_ok = _gps_status(tel, table)
-        if gps_ok:
-            print(f"{path}: {status}", file=sys.stderr)
-        elif layout == "dog":
-            print(f"{path}: {status}; leaving out the speed and trail panels", file=sys.stderr)
-        elif args.allow_no_gps:
-            print(f"{path}: WARNING: {status}; rendering anyway (--allow-no-gps)", file=sys.stderr)
-        else:
-            print(f"{path}: ERROR: {status}. Not rendering; use --allow-no-gps to render it anyway.",
-                  file=sys.stderr)
-            failed.append(path)
-            continue
-        if layout == "dog":
-            print("detected:\n" + describe(table["events"]), file=sys.stderr)
-        vid = _probe_video(path)
-        if vid["w"] < vid["h"]:
-            print(f"{path}: portrait video; the layout is designed for landscape", file=sys.stderr)
-        rend = _renderer(layout, table, vid, args)
-        if args.dump_json:
-            Path(args.dump_json).write_text(json.dumps(table))
-        src = Path(path)
-        folder = Path(args.out_dir) if args.out_dir else src.parent
-        if args.preview is not None:
-            out = Path(args.output) if args.output else folder / f"{src.stem}{args.suffix}_{args.preview:g}s.png"
-            _overlay_still(path, args.preview, rend, vid, out)
-            continue
-        out = Path(args.output) if args.output else folder / f"{src.stem}{args.suffix}.mp4"
-        if out.exists() and not args.overwrite:
-            print(f"{out} exists; use --overwrite", file=sys.stderr)
-            continue
-        _encode(path, rend, vid, out, args)
+    return failed
+
+
+def run(name: str, argv=None) -> None:
+    layout = LAYOUTS[name]
+    ap = _parser(layout)
+    args = ap.parse_args(argv)
+    several = len(args.inputs) > 1
+    if args.output and several:
+        ap.error("-o works with one input; use --out-dir for several")
+    if args.dump_json and several and not args.join:
+        ap.error("--dump-json works with one input, or several with --join")
+    # nothing we write may land on a clip we were given
+    writes = [] if args.info else [_output(p, args) for p in args.inputs]
+    writes += [Path(args.dump_json)] if args.dump_json else []
+    for out in writes:
+        for path in args.inputs:
+            if _same_file(out, Path(path)):
+                ap.error(f"{out} is the original clip {path}; pick another --suffix, --out-dir or -o")
+    if len({str(w.resolve()).lower() for w in writes}) < len(writes):
+        ap.error("two outputs would have the same name; run those clips separately")
+    if layout.warning and not args.info:
+        print(layout.warning + "\n", file=sys.stderr)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so a killed render cleans up
+
+    failed = []
+    for group in [args.inputs] if args.join else [[p] for p in args.inputs]:
+        try:
+            failed += _process(layout, group, args)
+        except CLIP_PROBLEMS as e:
+            print(f"{' + '.join(group)}: ERROR: {_why(e)}", file=sys.stderr)
+            failed += group
     if failed:
-        print(f"{len(failed)} of {len(args.inputs)} clip(s) not rendered: " + ", ".join(failed),
-              file=sys.stderr)
+        print(f"{len(failed)} of {len(args.inputs)} clip(s) failed: " + ", ".join(failed), file=sys.stderr)
         sys.exit(1)
 
 

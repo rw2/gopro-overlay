@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import struct
 import subprocess
+import sys
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -123,6 +124,20 @@ def parse_payload(buf: bytes, t0: float, dur: float, tel: Telemetry) -> None:
                     tel.add(k3, t0 + j * dur / n, row)
 
 
+def join(tels: list[Telemetry]) -> tuple[Telemetry, list[float]]:
+    """Consecutive chapters as one recording, and the time each of them starts."""
+    if len(tels) == 1:
+        return tels[0], [0.0]
+    out, starts = Telemetry(device=tels[0].device), []
+    for tel in tels:
+        starts.append(out.duration)
+        for key in tel.times:
+            out.times[key] += [t + out.duration for t in tel.times[key]]
+            out.values[key] += tel.values[key]
+        out.duration += tel.duration
+    return out, starts
+
+
 def _run(cmd: list[str]) -> bytes:
     return subprocess.run(cmd, check=True, capture_output=True).stdout
 
@@ -153,6 +168,9 @@ def read_telemetry(path: str) -> Telemetry:
         size = int(p["size"])
         t0 = float(p.get("pts_time") or 0.0)
         dur = float(p.get("duration_time") or 1.001)
-        parse_payload(blob[off:off + size], t0, dur, tel)
+        try:
+            parse_payload(blob[off:off + size], t0, dur, tel)
+        except struct.error:  # damaged or cut off; the rest of the track is still good
+            print(f"{path}: skipped unreadable telemetry at {t0:.0f} s", file=sys.stderr)
         off += size
     return tel
