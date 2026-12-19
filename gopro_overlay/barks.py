@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Find the dog's barks in the clip's sound.
 
 Tuned on one dog with the camera hanging at his throat, from 24 sounds checked by

@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Dog layout, for a camera hanging from the collar.
 
 His muzzle fills the top centre of the picture when he sniffs, so the panels

@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Aviation layout: camera attitude, GS / ALT / VS / TRK / G, and the route.
 
 Along the bottom edge: attitude indicator on the left, five large readouts in

@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """What differs between gopro-ground, gopro-aviation and gopro-dog. A new layout goes here."""
 from __future__ import annotations
 

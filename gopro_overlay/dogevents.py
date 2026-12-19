@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Work out what the dog is doing from the camera's motion sensors.
 
 Thresholds were tuned on two HERO9 clips of one dog with the camera hanging from

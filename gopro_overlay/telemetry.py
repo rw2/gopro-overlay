@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Turn raw GPMF samples into a fixed-rate table the renderer can draw from."""
 from __future__ import annotations
 

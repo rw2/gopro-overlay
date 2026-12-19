@@ -182,3 +182,7 @@ route panel.
 `test_real_clips.py` checks the detectors and GPS rules against hand-labelled pieces
 of real recordings; add to it when a new clip shows a mistake. `test_render_files.py`
 runs the commands with real ffmpeg.
+
+## License
+
+Copyright 2026 rw2. Licensed under the Apache License 2.0; see [LICENSE](LICENSE).

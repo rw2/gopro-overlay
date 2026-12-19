@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Drawing pieces shared by the ground and aviation layouts."""
 from __future__ import annotations
 

@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """gopro-ground / gopro-aviation / gopro-dog: burn GoPro telemetry into a copy of the video.
 
 The commands share reading, resampling and encoding; layouts.py holds what differs.

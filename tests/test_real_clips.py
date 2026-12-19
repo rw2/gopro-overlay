@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """The detectors against real recordings, labelled by hand: see tests/data/README.md."""
 import math
 from pathlib import Path

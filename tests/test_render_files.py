@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """The commands end to end on small generated videos, with real ffmpeg and made-up telemetry."""
 import json
 import os

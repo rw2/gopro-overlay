@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Minimal GoPro GPMF reader.
 
 Pulls the telemetry track out of a GoPro MP4 with ffmpeg/ffprobe and decodes

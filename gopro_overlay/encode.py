@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Everything that runs ffmpeg on the picture: probing, stills and the final render."""
 from __future__ import annotations
 

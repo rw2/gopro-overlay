@@ -1,3 +1,5 @@
+# Copyright 2026 rw2
+# SPDX-License-Identifier: Apache-2.0
 """Ground layout: a GPS panel and whole-clip graphs along the bottom edge.
 
 Layout is designed on a 1920-px-wide canvas whose height follows the video's
