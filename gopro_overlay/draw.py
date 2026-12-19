@@ -8,7 +8,9 @@ import os
 from bisect import bisect_right
 from dataclasses import dataclass
 
-from PIL import ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageStat
+
+from . import satellite
 
 W = 1920  # design width; height follows the video's aspect ratio
 MARGIN_X, MARGIN_B, GAP = 48, 44, 24
@@ -57,10 +59,17 @@ def compass(deg: float) -> str:
 
 
 class Route:
-    """A GPS track fitted into a box; draws the dim whole route and the part flown so far."""
+    """A GPS track fitted into a box; draws the dim whole route and the part flown so far.
 
-    def __init__(self, track: list[tuple[float, float]], box: tuple, pad: int = 14):
-        self.box = box
+    With sat, the box is filled with a satellite picture that lines up with the track."""
+    MIN_WIDTH = 150.0  # m across the box with a picture; closer in it's only a blur
+
+    def __init__(self, track: list[tuple[float, float]], box: tuple, pad: int = 14, sat: bool = False,
+                 scale: int = 1):
+        self.box = tuple(round(v) for v in box) if sat else box
+        box = self.box
+        self.picture = None
+        self.scale = scale  # canvas pixels per design pixel
         if not track:
             self.px, self.idx = [], []
             return
@@ -73,13 +82,38 @@ class Route:
         wx, wy = max(xs) - min(xs), max(ys) - min(ys)
         span = max(wx, wy, 1e-9)
         sc = min((x1 - x0 - 2 * pad) / max(wx, span * 1e-3), (y1 - y0 - 2 * pad) / max(wy, span * 1e-3))
+        if sat:
+            sc = min(sc, (x1 - x0) / (self.MIN_WIDTH / 111195))
         ox = x0 + (x1 - x0 - wx * sc) / 2
         oy = y0 + (y1 - y0 - wy * sc) / 2
         self.px = [(ox + (x - min(xs)) * sc, oy + (max(ys) - y) * sc) for x, y in zip(xs, ys)]
+        if sat:
+            west, north = min(xs) - (ox - x0) / sc, max(ys) + (oy - y0) / sc
+            bounds = (west / math.cos(lat0), north - (y1 - y0) / sc,
+                      (west + (x1 - x0) / sc) / math.cos(lat0), north)
+            self.picture = self._finish(satellite.fetch(bounds, (x1 - x0, y1 - y0)))
+
+    def _finish(self, im: Image.Image) -> Image.Image:
+        """Dim a bright picture so the track stands out, add the credit and round the corners."""
+        im = Image.alpha_composite(Image.new("RGBA", im.size, (0, 0, 0, 255)), im)  # edge of the coverage
+        mean = ImageStat.Stat(im.convert("L")).mean[0]
+        im = ImageEnhance.Brightness(im.convert("RGB")).enhance(min(1.0, 85 / max(mean, 1))).convert("RGBA")
+        s = self.scale
+        f = font("label", 13 * s)
+        ImageDraw.Draw(im).text((im.width - 8 * s, im.height - 6 * s), satellite.CREDIT, font=f, fill=WHITE,
+                                anchor="rs", stroke_width=s, stroke_fill=(0, 0, 0, 255))
+        mask = Image.new("L", im.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, im.width - 1, im.height - 1), 10 * s, fill=255)
+        im.putalpha(mask)
+        return im
+
+    def draw_picture(self, im: Image.Image) -> None:
+        if self.picture:
+            im.alpha_composite(self.picture, self.box[:2])
 
     def draw_base(self, d: ImageDraw.ImageDraw) -> None:
         if len(self.px) > 1:
-            d.line(self.px, fill=DIM, width=2, joint="curve")
+            d.line(self.px, fill=WHITE if self.picture else DIM, width=2, joint="curve")
         if self.px:
             sx, sy = self.px[0]
             d.ellipse((sx - 6, sy - 6, sx + 6, sy + 6), outline=WHITE, width=3)

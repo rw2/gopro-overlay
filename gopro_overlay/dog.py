@@ -42,7 +42,7 @@ def _zone(mph: float) -> int:
 
 class DogRenderer:
     def __init__(self, table: dict, video_w: int, video_h: int, imperial: bool = True,
-                 num_font: str | None = None, label_font: str | None = None):
+                 num_font: str | None = None, label_font: str | None = None, satellite: bool = False):
         self.rows = table["rows"]
         self.rate = table["rate"]
         self.u = Units(imperial)
@@ -70,7 +70,8 @@ class DogRenderer:
             track = table["track"][:fixes[-1]["gps_i"] + 1]
             x0 = W - MARGIN_X - BOX_W
             self.route = Route(track, tuple(v * SS for v in (x0 + 20, self.y0 + 60, W - MARGIN_X - 20,
-                                                            self.y0 + BOX_H - 46)), pad=14 * SS)
+                                                            self.y0 + BOX_H - 46)), pad=14 * SS,
+                               sat=satellite, scale=SS)
             self._trail_marks()
         self._cache: tuple = (None, None)
 
@@ -192,7 +193,7 @@ class DogRenderer:
             self._text(d, cx, TOP + 78, lab, self.f_lab, GREY, "ma")
         if self.has_gps:
             self._speed(d, gps)
-            self._trail(d, gps)
+            self._trail(im, d, gps)
         return im.resize((W, self.H), Image.LANCZOS)
 
     def _speed(self, d, gps):
@@ -218,12 +219,13 @@ class DogRenderer:
         self._text(d, cx, cy + 4, self.u.speed_u, self.f[24], WHITE, "ma")
         self._text(d, cx, cy + 46, f"top zoom {self.u.speed(gps['max_speed']):.1f}", self.f_lab, GREY, "ma")
 
-    def _trail(self, d, gps):
+    def _trail(self, im, d, gps):
         x, y = W - MARGIN_X - BOX_W, self.y0
         self._panel(d, x, y, BOX_W, BOX_H)
         self._text(d, x + 24, y + 18, "Sniff trail", self.f[26])
+        self.route.draw_picture(im)
         if len(self.route.px) > 1:
-            d.line(self.route.px, fill=DIM_BLUE, width=3 * SS, joint="curve")
+            d.line(self.route.px, fill=WHITE if self.route.picture else DIM_BLUE, width=3 * SS, joint="curve")
         d.ellipse([v * SS for v in (x + 25, y + 287, x + 37, y + 299)], fill=YELLOW)
         self._text(d, x + 46, y + 282, "sniffed here", self.f_lab, GREY)
         if not gps:

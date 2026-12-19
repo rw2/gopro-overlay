@@ -73,6 +73,9 @@ def _parser(layout: Layout) -> argparse.ArgumentParser:
                     help="write one PNG with the overlay at SEC seconds instead of a video")
     ap.add_argument("--dump-json", metavar="PATH",
                     help="also write the resampled telemetry table (single input, or --join)")
+    ap.add_argument("--satellite", action="store_true",
+                    help="put a satellite picture under the GPS track (US only; needs the internet, "
+                         "and tells the USGS map server which area the clip is from)")
     ap.add_argument("--rate", type=_number(0, False), default=10.0,
                     help="overlay updates per second (default 10)")
     ap.add_argument("--max-dop", type=float, default=math.inf,

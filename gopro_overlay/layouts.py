@@ -29,8 +29,8 @@ class Layout:
     report: Callable | None = None     # table -> text listing what analyse found
 
 
-def _fonts(args) -> dict:
-    return dict(num_font=args.num_font, label_font=args.label_font)
+def _shared(args) -> dict:
+    return dict(num_font=args.num_font, label_font=args.label_font, satellite=args.satellite)
 
 
 # ---- ground -----------------------------------------------------------
@@ -42,7 +42,7 @@ def _ground_args(ap):
 
 def _ground(table, vid, args):
     return GroundRenderer(table, vid["w"], vid["h"], imperial=not args.metric,
-                          graph_label=args.graph_label, **_fonts(args))
+                          graph_label=args.graph_label, **_shared(args))
 
 
 # ---- aviation ---------------------------------------------------------
@@ -69,7 +69,7 @@ def _level(tel, table, clips, args):
 
 def _aviation(table, vid, args):
     return AviationRenderer(table, vid["w"], vid["h"], invert_roll=args.invert_roll,
-                            alt_offset_ft=args.alt_offset, **_fonts(args))
+                            alt_offset_ft=args.alt_offset, **_shared(args))
 
 
 # ---- dog --------------------------------------------------------------
@@ -97,7 +97,7 @@ def _dog_events(tel, table, clips, args):
 
 
 def _dog(table, vid, args):
-    return DogRenderer(table, vid["w"], vid["h"], imperial=not args.metric, **_fonts(args))
+    return DogRenderer(table, vid["w"], vid["h"], imperial=not args.metric, **_shared(args))
 
 
 LAYOUTS = {lay.name: lay for lay in (

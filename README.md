@@ -35,7 +35,7 @@ Needs `ffmpeg` and `ffprobe` on PATH.
 Shared options: `--out-dir`, `-o`, `--suffix`, `--codec hevc`, `--encoder x264`,
 `--bitrate 40M`, `--crf`, `--rate` (overlay updates/s, default 10),
 `--max-dop` (drop GPS samples with a higher reported DOP; no limit by default), `--dump-json`,
-`--no-telemetry-track`, `--overwrite`, `--num-font`, `--label-font`.
+`--satellite`, `--no-telemetry-track`, `--overwrite`, `--num-font`, `--label-font`.
 
 Long recordings come as several files. To have counts, distance, route and graphs carry
 on from one to the next, give them in order with `--join`:
@@ -43,6 +43,21 @@ on from one to the next, give them in order with `--join`:
     .venv/bin/gopro-dog GOPR0405-01.MP4 GOPR0405-02.MP4 --join   # still writes two files
 
 If one clip fails, the rest are still done, and the exit status is 1.
+
+### Satellite picture under the track
+
+    .venv/bin/gopro-dog clip.MP4 --satellite
+
+Puts an aerial picture under the route, in any of the three layouts. It comes from the
+[USGS National Map](https://www.usgs.gov/programs/national-geospatial-program/national-map):
+public domain, no account needed, US only. Things to know:
+
+- It needs the internet, and tells the USGS server which area the clip is from. Nothing
+  is sent without `--satellite`.
+- It makes the place much easier to recognise in a video you share.
+- The server can take 10 to 20 seconds or more. If there's no picture, the clip fails before rendering
+  starts, and the message says why.
+- Pictures can be a few years old, and are summer ones in most places.
 
 ### GPS check
 
@@ -172,8 +187,6 @@ route panel.
   is processed on its own unless you use `--join`.
 - GPS5 parsing has been run on real HERO9 clips (a walk and a flight); GPS9
   (HERO11 and later) only on synthetic data.
-- The route is drawn on a plain panel. A street map underneath would need a
-  map tile service.
 
 ## Tests
 

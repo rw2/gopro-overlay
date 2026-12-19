@@ -36,8 +36,9 @@ above the WGS84 ellipsoid rather than MSL: correct it with --alt-offset FT."""
 class AviationRenderer:
     def __init__(self, table: dict, video_w: int, video_h: int, invert_roll: bool = False,
                  alt_offset_ft: float = 0.0, num_font: str | None = None,
-                 label_font: str | None = None, **_):
+                 label_font: str | None = None, satellite: bool = False, **_):
         self.rows = table["rows"]
+        self.satellite = satellite
         self.rate = table["rate"]
         self.H = round(W * video_h / video_w)
         self.has_gps = table["has_gps"]
@@ -84,8 +85,10 @@ class AviationRenderer:
         # map panel
         mbox = (W - MARGIN_X - MAP_W, y0, W - MARGIN_X, y0 + ROW_H)
         d.rounded_rectangle(mbox, 14, fill=PANEL)
-        self.route = Route(table["track"], (mbox[0] + 16, y0 + 16, mbox[2] - 16, y0 + ROW_H - 16))
+        self.route = Route(table["track"], (mbox[0] + 16, y0 + 16, mbox[2] - 16, y0 + ROW_H - 16),
+                           sat=self.satellite)
         if self.has_gps:
+            self.route.draw_picture(self.base)
             self.route.draw_base(d)
         else:
             d.text((mbox[0] + 24, y0 + 24), "No GPS", font=self.f_mid, fill=GREY)

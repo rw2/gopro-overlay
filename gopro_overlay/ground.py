@@ -54,8 +54,10 @@ def _graphs(u: Units, has_gps: bool, rows: list[dict]) -> list[Graph]:
 class GroundRenderer:
     def __init__(self, table: dict, video_w: int, video_h: int, imperial: bool = True,
                  graph_label: str = "range", num_font: str | None = None,
-                 label_font: str | None = None):
+                 label_font: str | None = None,
+                 satellite: bool = False):
         self.rows = table["rows"]
+        self.satellite = satellite
         self.rate = table["rate"]
         self.dur = max(table["duration"], 1e-6)
         self.u = Units(imperial)
@@ -80,7 +82,8 @@ class GroundRenderer:
             d.rounded_rectangle((gx, y0, gx + GPS_W, y0 + ROW_H), 14, fill=PANEL)
             self.map_box = (gx + 22, y0 + 18, gx + 22 + 240, y0 + 18 + 174)
             d.rounded_rectangle(self.map_box, 10, fill=(255, 255, 255, 20))
-            self.route = Route(table["track"], self.map_box)
+            self.route = Route(table["track"], self.map_box, sat=self.satellite)
+            self.route.draw_picture(self.base)
             self.route.draw_base(d)
             tx = self.map_box[2] + 22
             for i, lab in enumerate(["Elevation", "Heading", "Distance"]):

@@ -10,8 +10,9 @@ import sys
 import time
 
 import pytest
+from PIL import Image
 
-from gopro_overlay import cli, encode
+from gopro_overlay import cli, encode, satellite
 from gopro_overlay.encode import probe_video
 from gopro_overlay.gpmf import Telemetry
 from test_dog import walk
@@ -125,3 +126,17 @@ def test_preview_and_bad_numbers(clip, capfd):
         with pytest.raises(SystemExit) as e:
             cli.main_dog([str(clip), *bad])
         assert e.value.code == 2
+
+
+@pytest.mark.parametrize("main", [cli.main_ground, cli.main_aviation, cli.main_dog])
+def test_satellite_failure_is_reported_before_rendering(clip, main, monkeypatch, capfd):
+    def fail(bounds, size):
+        raise satellite.SatelliteError("server is down")
+    monkeypatch.setattr(satellite, "fetch", fail)
+    with pytest.raises(SystemExit) as e:
+        main([str(clip), *X264, "--satellite"])
+    assert e.value.code == 1 and names(clip) == ["clip.MP4"]
+    assert "server is down" in capfd.readouterr().err
+    monkeypatch.setattr(satellite, "fetch", lambda b, size: Image.new("RGBA", size, (90, 120, 80, 255)))
+    main([str(clip), *X264, "--satellite", "--suffix", "_sat"])
+    assert names(clip) == ["clip.MP4", "clip_sat.mp4"]
